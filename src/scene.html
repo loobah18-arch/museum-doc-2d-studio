@@ -1,0 +1,348 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body { margin: 0; padding: 0; background: #0c1118; overflow: hidden; }
+  canvas { display: block; width: 1080px; height: 1920px; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script>
+const W = 1080, H = 1920;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let DATA = null;
+const IMGS = {};
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeInOut = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const easeOutBack = (t) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+
+const EMPH = /^(fake|stolen|missing|unsolved|rembrandt|vermeer|thirteen|13|500|million|81|minutes|skipped|handcuffed|vanished|boston|1990|frames|empty)$/i;
+
+window.initDoc = async (payload) => {
+  DATA = payload;
+  await Promise.all(Object.entries(payload.photos || {}).map(async ([id, info]) => {
+    const img = new Image();
+    await new Promise((res) => { img.onload = res; img.onerror = res; img.src = info.dataUrl; });
+    IMGS[id] = { img, caption: info.caption, license: info.license };
+  }));
+  window.renderAt(0);
+};
+
+function drawBoardGrid(camX, camY, zoom) {
+  ctx.fillStyle = '#0e141c';
+  ctx.fillRect(0, 0, W, H);
+  // Subtle blueprint / slate grid moving in world space
+  const step = 110 * zoom;
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.065)';
+  ctx.lineWidth = 1;
+  const offX = ((-camX * zoom + W / 2) % step + step) % step;
+  const offY = ((-camY * zoom + H / 2) % step + step) % step;
+  ctx.beginPath();
+  for (let x = offX; x < W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+  for (let y = offY; y < H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+  ctx.stroke();
+
+  // Warm tungsten documentary spotlight centered softly around the camera focus
+  const g = ctx.createRadialGradient(W / 2, H * 0.44, 60, W / 2, H * 0.44, 860);
+  g.addColorStop(0, 'rgba(251, 191, 36, 0.14)');
+  g.addColorStop(0.5, 'rgba(30, 41, 59, 0.08)');
+  g.addColorStop(1, 'rgba(4, 7, 12, 0.72)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawPin(x, y) {
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.arc(x + 4, y + 6, 13, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath(); ctx.arc(x, y, 13, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fca5a5';
+  ctx.beginPath(); ctx.arc(x - 4, y - 4, 4, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawPolaroid(id, x, y, maxW, maxH, rot, activeK, stamp) {
+  const entry = IMGS[id];
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  const w = maxW, h = maxH + 92;
+  ctx.shadowColor = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur = 46;
+  ctx.shadowOffsetY = 24;
+  ctx.fillStyle = '#f4efe4';
+  ctx.fillRect(-w / 2, -h / 2, w, h);
+  ctx.shadowColor = 'transparent';
+
+  // Inner photo clipped with gentle Ken Burns slow push (1-3% / sec)
+  const px = -w / 2 + 24, py = -h / 2 + 24, pw = w - 48, ph = maxH - 24;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(px, py, pw, ph); ctx.clip();
+  ctx.fillStyle = '#1e293b'; ctx.fillRect(px, py, pw, ph);
+  if (entry?.img?.naturalWidth) {
+    const im = entry.img;
+    const sc = Math.max(pw / im.naturalWidth, ph / im.naturalHeight) * (1.0 + activeK * 0.09);
+    const dw = im.naturalWidth * sc, dh = im.naturalHeight * sc;
+    ctx.filter = 'contrast(1.06) saturate(0.86) sepia(0.08)';
+    ctx.drawImage(im, px + (pw - dw) / 2, py + (ph - dh) / 2, dw, dh);
+    ctx.filter = 'none';
+  }
+  ctx.restore();
+
+  // Caption strip + credit
+  ctx.fillStyle = '#1f2937';
+  ctx.font = 'bold 26px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(entry?.caption || id, 0, h / 2 - 48);
+  ctx.fillStyle = '#64748b';
+  ctx.font = '600 16px system-ui, sans-serif';
+  ctx.fillText(entry?.license ? `${entry.license} · Wikimedia Commons` : 'ARCHIVAL FILE', 0, h / 2 - 18);
+
+  // Translucent scotch tape corners
+  ctx.fillStyle = 'rgba(254, 243, 199, 0.55)';
+  ctx.save(); ctx.translate(-w / 2 + 10, -h / 2 + 10); ctx.rotate(-0.6); ctx.fillRect(-46, -14, 92, 28); ctx.restore();
+  ctx.save(); ctx.translate(w / 2 - 10, -h / 2 + 10); ctx.rotate(0.6); ctx.fillRect(-46, -14, 92, 28); ctx.restore();
+  drawPin(0, -h / 2 + 12);
+
+  if (stamp && stamp.prog > 0) drawStamp(stamp.text, stamp.color, 0, 12, -0.18, stamp.prog);
+  ctx.restore();
+}
+
+function drawStamp(text, color, x, y, rot, prog) {
+  const s = lerp(2.1, 1.0, easeOutBack(clamp(prog, 0, 1)));
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.scale(s, s);
+  ctx.globalAlpha = clamp(prog * 1.4, 0, 0.94);
+  ctx.font = '900 58px Impact, Arial Black, sans-serif';
+  const tw = ctx.measureText(text).width;
+  const bw = tw + 56, bh = 86;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 8;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+  ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
+  ctx.strokeRect(-bw / 2, -bh / 2, bw, bh);
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 0, 4);
+  ctx.restore();
+}
+
+function drawLogCard(x, y, spec, highlight, prog) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(0.03);
+  const w = 740, h = 460;
+  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 42; ctx.shadowOffsetY = 20;
+  ctx.fillStyle = '#f5ecd7'; ctx.fillRect(-w / 2, -h / 2, w, h);
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = '#1e293b'; ctx.fillRect(-w / 2, -h / 2, w, 66);
+  ctx.fillStyle = '#fbbf24'; ctx.font = '800 26px monospace'; ctx.textAlign = 'left';
+  ctx.fillText(spec.title, -w / 2 + 34, -h / 2 + 42);
+  ctx.font = '700 32px monospace';
+  spec.rows.forEach((row, i) => {
+    const ry = -h / 2 + 150 + i * 95;
+    if (highlight && row.includes(highlight)) {
+      const hw = clamp(prog * 1.6, 0, 1) * (w - 84);
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.65)';
+      ctx.fillRect(-w / 2 + 32, ry - 36, hw, 52);
+    }
+    ctx.fillStyle = '#111827';
+    ctx.fillText(row, -w / 2 + 40, ry);
+  });
+  drawPin(0, -h / 2 + 14);
+  ctx.restore();
+}
+
+function drawTimelineCard(x, y, prog, stamp) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-0.025);
+  const w = 760, h = 380;
+  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 42; ctx.shadowOffsetY = 20;
+  ctx.fillStyle = '#161e2a'; ctx.fillRect(-w / 2, -h / 2, w, h);
+  ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 4; ctx.strokeRect(-w / 2, -h / 2, w, h);
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = '#f8fafc'; ctx.font = '800 30px system-ui, sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('TIME INSIDE THE MUSEUM', 0, -108);
+  const lx0 = -280, lx1 = 280, cur = lerp(lx0, lx1, clamp(prog, 0, 1));
+  ctx.strokeStyle = '#334155'; ctx.lineWidth = 14; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(lx0, 12); ctx.lineTo(lx1, 12); ctx.stroke();
+  ctx.strokeStyle = '#ef4444'; ctx.beginPath(); ctx.moveTo(lx0, 12); ctx.lineTo(cur, 12); ctx.stroke();
+  ctx.fillStyle = '#fde047'; ctx.font = '800 34px monospace';
+  ctx.fillText('01:24 AM', lx0, 88);
+  ctx.fillText('02:45 AM', lx1, 88);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillText('81 MINUTES UNINTERRUPTED', 0, 140);
+  drawPin(0, -h / 2 + 12);
+  if (stamp && stamp.prog > 0) drawStamp(stamp.text, stamp.color, 0, -20, 0.12, stamp.prog);
+  ctx.restore();
+}
+
+function drawCounterCard(x, y, counter, prog) {
+  ctx.save();
+  ctx.translate(x, y);
+  const w = 720, h = 380;
+  ctx.shadowColor = 'rgba(0,0,0,0.62)'; ctx.shadowBlur = 46; ctx.shadowOffsetY = 22;
+  ctx.fillStyle = '#111827'; ctx.fillRect(-w / 2, -h / 2, w, h);
+  ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 5; ctx.strokeRect(-w / 2, -h / 2, w, h);
+  ctx.shadowColor = 'transparent';
+  const pop = easeOutBack(clamp(prog * 1.4, 0, 1));
+  ctx.save(); ctx.scale(pop, pop);
+  ctx.fillStyle = '#fde047'; ctx.font = '900 132px Impact, Arial Black, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(counter.value, 0, -20);
+  ctx.restore();
+  ctx.fillStyle = '#e2e8f0'; ctx.font = '800 28px system-ui, sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(counter.label, 0, 108);
+  drawPin(0, -h / 2 + 12);
+  ctx.restore();
+}
+
+function drawStrings(beats, curIdx, beatK) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(220, 38, 38, 0.85)';
+  ctx.lineWidth = 6;
+  ctx.shadowColor = 'rgba(220, 38, 38, 0.45)';
+  ctx.shadowBlur = 14;
+  for (let i = 0; i < Math.min(curIdx + 1, beats.length - 1); i++) {
+    const a = beats[i].focus, b = beats[i + 1].focus;
+    const p = i === curIdx ? clamp(beatK * 1.25, 0, 1) : 1;
+    if (p <= 0) continue;
+    const ex = lerp(a.x, b.x, p), ey = lerp(a.y, b.y, p);
+    const sag = 85 * Math.sin(Math.PI * p * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y - 210);
+    ctx.quadraticCurveTo((a.x + ex) / 2, (a.y + ey) / 2 - 140 + sag, ex, ey - 210);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawCaptions(beat, tRel) {
+  const words = beat.words || [];
+  if (!words.length) return;
+  let activeIdx = 0;
+  for (let i = 0; i < words.length; i++) {
+    if (tRel >= words[i].offset) activeIdx = i;
+  }
+  // Show short punchy 4-word window for mobile reading speed
+  const winSize = 4;
+  const start = Math.floor(activeIdx / winSize) * winSize;
+  const slice = words.slice(start, start + winSize);
+  const size = 66;
+  const gap = 18;
+  ctx.save();
+  ctx.font = `900 ${size}px system-ui, -apple-system, Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const totalW = slice.reduce((acc, w) => acc + ctx.measureText(w.text).width, 0) + gap * (slice.length - 1);
+  let x = W / 2 - totalW / 2;
+  const y = H * 0.75;
+  slice.forEach((wObj, i) => {
+    const tw = ctx.measureText(wObj.text).width;
+    const isActive = (start + i) === activeIdx;
+    const clean = wObj.text.replace(/[^a-zA-Z0-9]/g, '');
+    const isKey = EMPH.test(clean);
+    ctx.save();
+    ctx.translate(x + tw / 2, y);
+    if (isActive) ctx.scale(1.06, 1.06);
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+    ctx.fillStyle = isActive ? (isKey ? '#fb923c' : '#fde047') : (isKey ? '#fef08a' : '#f8fafc');
+    ctx.shadowColor = 'rgba(0,0,0,0.85)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 6;
+    ctx.strokeText(wObj.text, 0, 0);
+    ctx.shadowColor = 'transparent';
+    ctx.fillText(wObj.text, 0, 0);
+    ctx.restore();
+    x += tw + gap;
+  });
+  ctx.restore();
+}
+
+function drawTopBar(title, subtitle) {
+  ctx.save();
+  const grad = ctx.createLinearGradient(0, 0, 0, 260);
+  grad.addColorStop(0, 'rgba(7, 10, 15, 0.85)');
+  grad.addColorStop(1, 'rgba(7, 10, 15, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, 260);
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = '800 22px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(subtitle, W / 2, 118);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '900 38px system-ui, sans-serif';
+  ctx.fillText(title.toUpperCase(), W / 2, 168);
+  ctx.restore();
+}
+
+window.renderAt = (t) => {
+  if (!DATA) return;
+  const beats = DATA.beats;
+  let bi = 0;
+  for (let i = 0; i < beats.length; i++) {
+    if (t >= beats[i].start) bi = i;
+  }
+  const beat = beats[bi];
+  const prev = bi > 0 ? beats[bi - 1] : beat;
+  const tRel = Math.max(0, t - beat.start);
+  const beatK = clamp(tRel / Math.max(0.2, beat.dur), 0, 1);
+  const glide = bi === 0 ? 1 : easeInOut(clamp(tRel / 0.9, 0, 1));
+  const camX = lerp(prev.focus.x, beat.focus.x, glide);
+  const camY = lerp(prev.focus.y, beat.focus.y, glide);
+  const zoom = lerp(prev.focus.zoom, beat.focus.zoom, glide) * (1 + beatK * 0.035);
+
+  // Subtle camera micro-shake on rubber stamp impact
+  let shakeX = 0, shakeY = 0;
+  const stampHit = beat.stamp ? clamp((tRel - 0.65) / 0.22, 0, 1) : 0;
+  if (beat.stamp && tRel >= 0.65 && tRel < 0.95) {
+    const d = 1 - (tRel - 0.65) / 0.30;
+    shakeX = Math.sin(t * 95) * 14 * d;
+    shakeY = Math.cos(t * 80) * 10 * d;
+  }
+
+  drawBoardGrid(camX, camY, zoom);
+
+  ctx.save();
+  ctx.translate(W / 2 + shakeX, H * 0.44 + shakeY);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-camX, -camY);
+
+  drawStrings(beats, bi, beatK);
+
+  beats.forEach((b, idx) => {
+    const isCur = idx === bi;
+    const isSeen = idx <= bi;
+    ctx.save();
+    ctx.globalAlpha = isCur ? 1.0 : (isSeen ? 0.42 : 0.14);
+    const localStamp = b.stamp ? { ...b.stamp, prog: idx < bi ? 1 : stampHit } : null;
+    const localK = isCur ? beatK : 0.5;
+    if (b.hero === 'empty_frames' || b.hero === 'rembrandt' || b.hero === 'vermeer' || b.hero === 'rembrandt_frame') {
+      const rot = (idx % 2 === 0 ? -0.04 : 0.035);
+      if (idx !== 8 || bi === 8) {
+        drawPolaroid(b.hero, b.focus.x, b.focus.y, 700, 620, rot, localK, localStamp);
+      }
+    } else if (b.hero === 'log_card') {
+      drawLogCard(b.focus.x, b.focus.y, b.card, b.highlight, isCur ? beatK : 1);
+    } else if (b.hero === 'timeline') {
+      drawTimelineCard(b.focus.x, b.focus.y, isCur ? beatK : 1, localStamp);
+    } else if (b.counter) {
+      drawCounterCard(b.focus.x, b.focus.y, b.counter, isCur ? beatK : 1);
+    }
+    ctx.restore();
+  });
+
+  ctx.restore();
+  drawTopBar(DATA.title, DATA.subtitle);
+  drawCaptions(beat, tRel);
+};
+</script>
+</body>
+</html>
